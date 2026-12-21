@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes">
+  <title>장비 상태 실시간 대시보드</title>
+  
+  <!-- PWA 모바일 앱 및 파비콘 설정 (로컬 커스텀 아이콘 적용) -->
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" href="images/app-icon.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="images/app-icon.png">
+  <meta name="theme-color" content="#1e293b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="장비대시보드">
+
+  <!-- Tailwind CSS 불러오기 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* 도면 위 원형 마커 스타일 (16px x 16px, 코발트 블루 + 화이트 링) */
+    .map-dot-marker {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      width: 16px;
+      height: 16px;
+      padding: 0;
+      margin: 0;
+      border-radius: 9999px;
+      background-color: #2563eb;
+      border: 2.5px solid #ffffff;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.5);
+      cursor: pointer;
+      z-index: 20;
+      transition: transform 0.15s ease, background-color 0.15s ease;
+    }
+    .map-dot-marker:hover {
+      transform: translate(-50%, -50%) scale(1.3);
+      background-color: #1d4ed8;
+      z-index: 30;
+    }
+    .map-dot-marker:active {
+      transform: translate(-50%, -50%) scale(0.95);
+    }
+    /* 모바일 터치 시 파란색 하이라이트 제거 */
+    * {
+      -webkit-tap-highlight-color: transparent;
+    }
+  </style>
+</head>
+<body class="bg-slate-100 min-h-screen p-3 md:p-8 font-sans pb-20">
+
+  <!-- 상단 헤더 & 상태 범례 -->
+  <header class="max-w-6xl mx-auto mb-4 md:mb-6 flex flex-col md:flex-row justify-between items-start md:items-center bg-white p-4 md:p-5 rounded-xl shadow-sm border border-slate-200">
+    <div>
+      <div class="flex flex-wrap items-center gap-2.5">
+        <h1 class="text-xl md:text-2xl font-bold text-slate-800">장비 상태 모니터링 대시보드</h1>
+        <span id="sync-badge" class="text-xs px-2.5 py-1 rounded-full bg-amber-100 text-amber-700 font-semibold">
+          데이터 연동 중...
+        </span>
+      </div>
+      <p class="text-xs md:text-sm text-slate-500 mt-1">도면 위의 마커를 클릭하면 해당 위치(호실)에 배치된 장비들을 탭으로 전환하여 볼 수 있습니다.</p>
+    </div>
+    
+    <!-- 상태 색상 안내 (범례) & 새로고침 버튼 -->
+    <div class="w-full md:w-auto flex flex-wrap items-center justify-between md:justify-end gap-3 mt-4 md:mt-0">
+      <div class="flex gap-3 md:gap-5 text-xs md:text-sm font-semibold bg-slate-50 px-3.5 py-2 rounded-lg border border-slate-200">
+        <div class="flex items-center gap-1.5">
+          <span class="w-3 h-3 rounded-full bg-emerald-500 shadow-sm shadow-emerald-300"></span>
+          <span class="text-slate-700">사용가능</span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <span class="w-3 h-3 rounded-full bg-rose-500 shadow-sm shadow-rose-300"></span>
+          <span class="text-slate-700">사용 중</span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <span class="w-3 h-3 rounded-full bg-slate-400"></span>
+          <span class="text-slate-700">불용</span>
+        </div>
+      </div>
+      <button onclick="loadSheetData()" class="px-3 py-2 bg-slate-800 hover:bg-slate-700 active:scale-95 text-white text-xs md:text-sm font-semibold rounded-lg shadow-sm transition-all">
+        🔄 새로고침
+      </button>
+    </div>
+  </header>
+
+  <!-- 메인 도면 영역 -->
+  <main class="max-w-6xl mx-auto bg-white p-3 md:p-4 rounded-xl shadow-sm border border-slate-200 mb-6">
+    
+    <!-- 모바일 전용 도면 확대 컨트롤 바 -->
+    <div class="flex justify-between items-center mb-2 md:hidden bg-slate-50 px-3 py-2 rounded-lg border border-slate-200">
+      <span class="text-xs text-slate-600 font-medium">📱 마커가 작다면 도면을 확대해 보세요</span>
+      <button id="zoom-toggle-btn" onclick="toggleMobileZoom()" class="text-xs bg-blue-600 text-white px-2.5 py-1 rounded font-bold shadow-sm">
+        🔍 크게 보기
+      </button>
+    </div>
+
+    <!-- 도면 스크롤 래퍼 -->
+    <div id="map-scroll-wrapper" class="w-full overflow-x-auto rounded-lg border border-slate-300 bg-slate-50">
+      <div id="map-container" class="relative w-full transition-all duration-200">
+        
+        <!-- 1. 배경 평면도 이미지 (udmc.png) -->
+        <img src="images/udmc.png" alt="사무실 평면도" class="w-full h-auto block select-none">
+
+        <!-- 2. Location 단위로 통합된 원형 마커 레이어 -->
+        <div id="dynamic-markers-layer"></div>
+
+      </div>
+    </div>
+  </main>
+
+  <!-- ========================================================= -->
+  <!-- 전체 장비 목록 & 검색                                      -->
+  <!-- ========================================================= -->
+  <section class="max-w-6xl mx-auto bg-white p-4 md:p-6 rounded-xl shadow-sm border border-slate-200">
+    <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 mb-4">
+      <div>
+        <div class="flex items-center gap-2">
+          <h2 class="text-lg font-bold text-slate-800">📋 전체 장비 현황 목록</h2>
+          <span id="total-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold">0대</span>
+        </div>
+        <p class="text-xs text-slate-500">장비를 클릭하면 해당 호실 창이 열리며 선택한 장비 탭으로 바로 이동합니다.</p>
+      </div>
+
+      <!-- 검색창 & 상태 필터 버튼 -->
+      <div class="w-full md:w-auto flex flex-col sm:flex-row gap-2">
+        <input id="search-input" type="text" oninput="renderEquipmentList()" placeholder="장비명, 제조사, 호실, 추가항목 검색..." 
+          class="px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-slate-800">
+        
+        <div class="flex gap-1 bg-slate-100 p-1 rounded-lg text-xs font-bold">
+          <button onclick="setFilter('전체')" id="filter-all" class="px-2.5 py-1.5 rounded-md bg-white text-slate-800 shadow-sm">전체</button>
+          <button onclick="setFilter('사용가능')" id="filter-avail" class="px-2.5 py-1.5 rounded-md text-slate-600">사용가능</button>
+          <button onclick="setFilter('사용중')" id="filter-busy" class="px-2.5 py-1.5 rounded-md text-slate-600">사용 중</button>
+          <button onclick="setFilter('불용')" id="filter-down" class="px-2.5 py-1.5 rounded-md text-slate-600">불용</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 장비 카드 그리드 -->
+    <div id="equipment-list-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+    </div>
+  </section>
+
+  <!-- ========================================================= -->
+  <!-- Location 기준 브라우저 탭(Tab) UI 상세 모달               -->
+  <!-- ========================================================= -->
+  <div id="eq-modal" onclick="if(event.target === this) closeEquipmentModal()" 
+    class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center z-50 p-3 md:p-4">
+    
+    <div class="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-200 flex flex-col max-h-[90vh]">
+      
+      <!-- 모달 최상단: 호실(Location) 헤더 -->
+      <div class="px-5 py-3.5 bg-slate-900 text-white flex justify-between items-center">
+        <div class="flex items-center gap-2">
+          <span class="text-base">📍</span>
+          <h2 id="modal-location-header" class="text-base md:text-lg font-bold tracking-tight">위치 : 107동 110호</h2>
+          <span id="modal-location-count" class="text-xs bg-slate-700 text-slate-200 px-2 py-0.5 rounded-full font-semibold">1대</span>
+        </div>
+        <button onclick="closeEquipmentModal()" class="text-slate-400 hover:text-white text-2xl leading-none font-bold px-1">&times;</button>
+      </div>
+
+      <!-- 인터넷 브라우저 탭(Tab) 바 영역 -->
+      <div id="modal-tabs-bar" class="bg-slate-200 px-3 pt-2 flex items-end gap-1 overflow-x-auto border-b border-slate-300 shrink-0">
+      </div>
+
+      <!-- 모달 본문 영역 -->
+      <div class="p-5 overflow-y-auto flex-1">
+        
+        <!-- 선택된 장비 이름 & 상태 뱃지 -->
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <h3 id="modal-name" class="text-lg font-bold text-slate-800">장비 이름</h3>
+          <span id="modal-status-badge" class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-500 text-white whitespace-nowrap shrink-0">
+            상태
+          </span>
+        </div>
+
+        <!-- 장비 실사 사진 -->
+        <div class="w-full h-48 md:h-52 bg-slate-100 rounded-xl overflow-hidden mb-4 border border-slate-200 flex items-center justify-center">
+          <img id="modal-image" src="" alt="장비 사진" class="w-full h-full object-cover" 
+            onerror="this.src='https://placehold.co/600x400/e2e8f0/64748b?text=No+Image';">
+        </div>
+
+        <!-- 좌표 정보 안내 -->
+        <div class="mb-3 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 flex items-center justify-between text-xs text-slate-600">
+          <span id="modal-location-detail" class="font-semibold text-blue-800">위치 : 정보 없음</span>
+          <span id="modal-coord-tag" class="font-mono text-slate-500"></span>
+        </div>
+
+        <!-- 1) 기존 고정 세부 제원 테이블 -->
+        <div class="grid grid-cols-2 gap-2.5 text-sm mb-2.5">
+          <div class="bg-slate-50 p-3 rounded-lg border border-slate-200">
+            <span class="text-xs text-slate-400 block mb-0.5">제조사 (Maker)</span>
+            <span id="modal-maker" class="font-semibold text-slate-800">-</span>
+          </div>
+          <div class="bg-slate-50 p-3 rounded-lg border border-slate-200">
+            <span class="text-xs text-slate-400 block mb-0.5">시리얼 번호 (S/N)</span>
+            <span id="modal-serial" class="font-semibold text-slate-800">-</span>
+          </div>
+          <div class="bg-slate-50 p-3 rounded-lg border border-slate-200 col-span-2">
+            <span class="text-xs text-slate-400 block mb-0.5">담당자 (Manager)</span>
+            <span id="modal-manager" class="font-semibold text-slate-800">-</span>
+          </div>
+          <div class="bg-slate-50 p-3 rounded-lg border border-slate-200 col-span-2">
+            <span class="text-xs text-slate-400 block mb-0.5">주요 제원 (Spec)</span>
+            <span id="modal-spec" class="font-semibold text-slate-800 whitespace-pre-line">-</span>
+          </div>
+        </div>
+
+        <!-- 2) 시트 동적 추가 열 렌더링 영역 -->
+        <div id="modal-extra-fields" class="grid grid-cols-2 gap-2.5 text-sm mb-4 hidden">
+        </div>
+
+        <!-- 3) 점검 및 수리 이력 (H열) -->
+        <div class="bg-amber-50/70 p-3.5 rounded-lg border border-amber-200 text-sm mt-2">
+          <span class="text-xs font-bold text-amber-800 block mb-1">🛠️ 점검 및 수리 이력 (History)</span>
+          <p id="modal-history" class="text-slate-700 whitespace-pre-line leading-relaxed">-</p>
+        </div>
+
+      </div>
+
+      <!-- 모달 하단 닫기 버튼 -->
+      <div class="px-5 py-3 bg-slate-50 border-t border-slate-200 text-right shrink-0">
+        <button onclick="closeEquipmentModal()" class="w-full md:w-auto px-6 py-2 bg-slate-800 hover:bg-slate-700 text-white text-sm font-semibold rounded-lg transition-colors">
+          닫기
+        </button>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- 자바스크립트 로직                                          -->
+  <!-- ========================================================= -->
+  <script>
+    const SHEET_ID = '19zEMMIxs7OA3vaLyk0T7ODiXzAJ02uUrCwbt1RENhoM';
+    const SHEET_NAME = '시트1';
+
+    // 신규 Location 추가 시 좌표가 비어있을 때 자동 배치될 기본 초기 좌표 (%)
+    const DEFAULT_COORD = { x: 50, y: 50 };
+
+    // 고정 레이아웃 및 시스템 제어용 헤더 목록
+    const SYSTEM_HEADERS = new Set([
+      'id', 'maker', 'name', 'status', 'serial', 'manager', 'spec', 'history', 'location', 'image',
+      'coord', 'pos_x', 'pos_y'
+    ]);
+
+    let equipmentData = {};
+    let equipmentOrder = [];
+    let locationGroups = {};
+    let locationOrder = [];
+
+    let currentFilter = '전체';
+    let isMobileZoomed = false;
+
+    // 현재 열려 있는 모달 상태 저장
+    let activeModalLocation = null;
+    let activeModalEqId = null;
+
+    // 좌표 문자열("60, 30") 파싱 유틸리티
+    function parseCoordinates(coordStr, posXStr, posYStr) {
+      if (coordStr) {
+        const nums = coordStr.match(/-?\d+(\.\d+)?/g);
+        if (nums && nums.length >= 2) {
+          return { x: parseFloat(nums[0]), y: parseFloat(nums[1]), isDefault: false };
+        }
+      }
+      if (posXStr && posYStr) {
+        const x = parseFloat(posXStr.replace(/[^0-9.-]/g, ''));
+        const y = parseFloat(posYStr.replace(/[^0-9.-]/g, ''));
+        if (!isNaN(x) && !isNaN(y)) {
+          return { x, y, isDefault: false };
+        }
+      }
+      return null;
+    }
+
+    // 1. 구글 시트 데이터 불러오기
+    function loadSheetData() {
+      const syncBadge = document.getElementById('sync-badge');
+      syncBadge.textContent = '시트 데이터 불러오는 중...';
+
+      const oldScript = document.getElementById('google-sheet-script');
+      if (oldScript) oldScript.remove();
+
+      const script = document.createElement('script');
+      script.id = 'google-sheet-script';
+      script.src = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?headers=1&tqx=responseHandler:parseSheetData&sheet=${encodeURIComponent(SHEET_NAME)}`;
+      script.onerror = function() {
+        syncBadge.textContent = '⚠️ 시트 연동 실패';
+        syncBadge.className = 'text-xs px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 font-semibold';
+      };
+      document.body.appendChild(script);
+    }
+
+    // 2. 1행 헤더 동적 파싱 + I열(location) 기준 그룹핑
+    window.parseSheetData = function(response) {
+      if (!response || !response.table) return;
+
+      const cols = response.table.cols || [];
+      const rows = response.table.rows || [];
+
+      let headers = cols.map(col => (col && col.label) ? String(col.label).trim() : '');
+      let startRowIndex = 0;
+
+      const hasValidLabels = headers.some(h => h.toLowerCase() === 'id');
+      if (!hasValidLabels && rows.length > 0 && rows[0].c) {
+        headers = rows[0].c.map(cell => (cell && cell.v !== null) ? String(cell.v).trim() : '');
+        startRowIndex = 1;
+      }
+
+      const newData = {};
+      const newOrder = [];
+      const newGroups = {};
+      const newLocOrder = [];
+
+      for (let r = startRowIndex; r < rows.length; r++) {
+        const c = rows[r].c;
+        if (!c) continue;
+
+        const record = {
+          extraFields: []
+        };
+
+        for (let colIdx = 0; colIdx < headers.length; colIdx++) {
+          const headerName = headers[colIdx];
+          if (!headerName) continue;
+
+          const cell = c[colIdx];
+          const rawVal = (cell && cell.v !== null && cell.v !== undefined) ? String(cell.v).trim() : '';
+          const lowerHeader = headerName.toLowerCase();
+
+          if (SYSTEM_HEADERS.has(lowerHeader)) {
+            if (lowerHeader === 'image' && rawVal.startsWith('ai/')) {
+              record[lowerHeader] = rawVal.replace(/^ai\//, '');
+            } else {
+              record[lowerHeader] = rawVal;
+            }
+          } else {
+            if (rawVal !== '') {
+              record.extraFields.push({
+                label: headerName,
+                value: rawVal
+              });
+            }
+          }
+        }
+
+        if (!record.id || record.id.toLowerCase() === 'id') continue;
+
+        const parsed = parseCoordinates(record.coord, record.pos_x, record.pos_y);
+        record.rawCoord = parsed;
+
+        newData[record.id] = record;
+        newOrder.push(record.id);
+
+        // I열(location) 기준으로 동일한 호실끼리 하나의 그룹으로 묶기
+        const locKey = (record.location && record.location.trim() !== '') ? record.location.trim() : '위치 미지정';
+        if (!newGroups[locKey]) {
+          newGroups[locKey] = {
+            location: locKey,
+            items: [],
+            coord: null
+          };
+          newLocOrder.push(locKey);
+        }
+        newGroups[locKey].items.push(record);
+
+        if (!newGroups[locKey].coord && parsed) {
+          newGroups[locKey].coord = { x: parsed.x, y: parsed.y, isDefault: false };
+        }
+      }
+
+      // 좌표가 전혀 없는 신규 Location에는 기본 초기 좌표(50, 50) 부여
+      newLocOrder.forEach(locKey => {
+        if (!newGroups[locKey].coord) {
+          newGroups[locKey].coord = { x: DEFAULT_COORD.x, y: DEFAULT_COORD.y, isDefault: true };
+        }
+      });
+
+      equipmentData = newData;
+      equipmentOrder = newOrder;
+      locationGroups = newGroups;
+      locationOrder = newLocOrder;
+
+      renderDynamicMarkers();
+      renderEquipmentList();
+
+      if (activeModalLocation && locationGroups[activeModalLocation]) {
+        openLocationModal(activeModalLocation, activeModalEqId);
+      }
+
+      const now = new Date().toLocaleTimeString('ko-KR');
+      const syncBadge = document.getElementById('sync-badge');
+      syncBadge.textContent = `✅ 실시간 연동됨 (${now})`;
+      syncBadge.className = 'text-xs px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-semibold';
+    };
+
+    // 3. Location 단위로 통합된 원형 마커 생성 함수
+    function renderDynamicMarkers() {
+      const layer = document.getElementById('dynamic-markers-layer');
+      layer.innerHTML = '';
+
+      let defaultOffsetCount = 0;
+
+      locationOrder.forEach(locKey => {
+        if (locKey === '위치 미지정') return;
+
+        const group = locationGroups[locKey];
+        if (!group || group.items.length === 0) return;
+
+        let x = group.coord.x;
+        let y = group.coord.y;
+
+        if (group.coord.isDefault) {
+          y = Math.min(94, y + (defaultOffsetCount * 3.5));
+          defaultOffsetCount++;
+        }
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'map-dot-marker';
+        btn.style.left = `${x}%`;
+        btn.style.top = `${y}%`;
+        btn.textContent = '';
+
+        const eqNames = group.items.map(it => it.name).join(', ');
+        btn.title = `${locKey} (${group.items.length}대: ${eqNames})`;
+        btn.setAttribute('aria-label', `${locKey} 장비 보기`);
+
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          openLocationModal(locKey, group.items[0].id);
+        };
+
+        layer.appendChild(btn);
+      });
+    }
+
+    // 4. Location 모달 열기 & 브라우저 탭(Tab) UI 생성
+    function openLocationModal(locKey, selectedEqId) {
+      const group = locationGroups[locKey];
+      if (!group || group.items.length === 0) return;
+
+      activeModalLocation = locKey;
+
+      let currentItem = group.items.find(it => it.id === selectedEqId) || group.items[0];
+      activeModalEqId = currentItem.id;
+
+      document.getElementById('modal-location-header').textContent = `위치 : ${locKey}`;
+      document.getElementById('modal-location-count').textContent = `총 ${group.items.length}대`;
+
+      const tabsBar = document.getElementById('modal-tabs-bar');
+      tabsBar.innerHTML = '';
+
+      group.items.forEach(item => {
+        const isSelected = (item.id === currentItem.id);
+
+        let dotColor = 'bg-slate-400';
+        if (item.status === '사용가능') dotColor = 'bg-emerald-500';
+        else if (item.status === '사용중' || item.status === '사용 중') dotColor = 'bg-rose-500';
+
+        const tabBtn = document.createElement('button');
+        tabBtn.type = 'button';
+        tabBtn.onclick = () => openLocationModal(locKey, item.id);
+
+        if (isSelected) {
+          tabBtn.className = 'px-3.5 py-2 rounded-t-lg bg-white text-slate-900 font-bold text-xs md:text-sm flex items-center gap-2 border-t border-x border-slate-300 shadow-sm whitespace-nowrap shrink-0 -mb-px z-10';
+        } else {
+          tabBtn.className = 'px-3 py-1.5 rounded-t-lg bg-slate-300/70 hover:bg-slate-100 text-slate-600 font-medium text-xs md:text-sm flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors';
+        }
+
+        tabBtn.innerHTML = `
+          <span class="w-2 h-2 rounded-full ${dotColor} shrink-0"></span>
+          <span>${item.name || '#' + item.id}</span>
+        `;
+        tabsBar.appendChild(tabBtn);
+      });
+
+      renderModalEquipmentDetail(currentItem, group.coord);
+
+      const modal = document.getElementById('eq-modal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    // 선택된 탭 장비의 상세 제원 렌더링
+    function renderModalEquipmentDetail(info, groupCoord) {
+      document.getElementById('modal-name').textContent = info.name || '-';
+      document.getElementById('modal-location-detail').textContent = `위치 : ${info.location || '미지정'}`;
+
+      const coordTag = document.getElementById('modal-coord-tag');
+      if (groupCoord) {
+        coordTag.textContent = groupCoord.isDefault
+          ? `초기좌표 (${groupCoord.x}, ${groupCoord.y})`
+          : `좌표 (${groupCoord.x}, ${groupCoord.y})`;
+      } else {
+        coordTag.textContent = '';
+      }
+
+      document.getElementById('modal-maker').textContent = info.maker || '-';
+      document.getElementById('modal-serial').textContent = info.serial || '-';
+      document.getElementById('modal-manager').textContent = info.manager || '-';
+      document.getElementById('modal-spec').textContent = info.spec || '-';
+      document.getElementById('modal-history').textContent = info.history || '등록된 이력이 없습니다.';
+
+      const extraContainer = document.getElementById('modal-extra-fields');
+      extraContainer.innerHTML = '';
+
+      if (info.extraFields && info.extraFields.length > 0) {
+        extraContainer.classList.remove('hidden');
+
+        info.extraFields.forEach(field => {
+          const box = document.createElement('div');
+          const isLongText = field.value.length > 25 || field.value.includes('\n');
+          box.className = `bg-slate-50 p-3 rounded-lg border border-slate-200 ${isLongText ? 'col-span-2' : ''}`;
+
+          const labelSpan = document.createElement('span');
+          labelSpan.className = 'text-xs text-slate-400 block mb-0.5';
+          labelSpan.textContent = field.label;
+
+          if (/^https?:\/\//i.test(field.value)) {
+            const link = document.createElement('a');
+            link.href = field.value;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.className = 'font-semibold text-blue-600 hover:underline break-all inline-flex items-center gap-1';
+            link.textContent = `🔗 ${field.value}`;
+            box.appendChild(labelSpan);
+            box.appendChild(link);
+          } else {
+            const valSpan = document.createElement('span');
+            valSpan.className = 'font-semibold text-slate-800 whitespace-pre-line break-words';
+            valSpan.textContent = field.value;
+            box.appendChild(labelSpan);
+            box.appendChild(valSpan);
+          }
+
+          extraContainer.appendChild(box);
+        });
+      } else {
+        extraContainer.classList.add('hidden');
+      }
+
+      const imgEl = document.getElementById('modal-image');
+      imgEl.src = info.image ? info.image : 'https://placehold.co/600x400/e2e8f0/64748b?text=No+Image';
+
+      const badge = document.getElementById('modal-status-badge');
+      badge.textContent = info.status || '상태 미지정';
+      badge.className = 'px-3 py-1 rounded-full text-xs font-bold text-white whitespace-nowrap shrink-0 ';
+      if (info.status === '사용가능') {
+        badge.classList.add('bg-emerald-500');
+      } else if (info.status === '사용중' || info.status === '사용 중') {
+        badge.classList.add('bg-rose-500');
+      } else {
+        badge.classList.add('bg-slate-500');
+      }
+    }
+
+    // 하단 전체 장비 카드 목록 렌더링
+    function renderEquipmentList() {
+      const grid = document.getElementById('equipment-list-grid');
+      const keyword = document.getElementById('search-input').value.toLowerCase().trim();
+      grid.innerHTML = '';
+
+      let visibleCount = 0;
+
+      equipmentOrder.forEach(id => {
+        const item = equipmentData[id];
+        if (!item) return;
+
+        if (currentFilter !== '전체') {
+          const normalizedStatus = (item.status === '사용 중') ? '사용중' : item.status;
+          if (normalizedStatus !== currentFilter) return;
+        }
+
+        const extraSearchText = item.extraFields.map(f => `${f.label} ${f.value}`).join(' ');
+        const searchTarget = `${item.id} ${item.name} ${item.maker} ${item.location} ${item.manager} ${item.serial} ${extraSearchText}`.toLowerCase();
+        if (keyword && !searchTarget.includes(keyword)) return;
+
+        visibleCount++;
+
+        let badgeClass = 'bg-slate-100 text-slate-600';
+        let dotClass = 'bg-slate-400';
+        if (item.status === '사용가능') {
+          badgeClass = 'bg-emerald-50 text-emerald-700 border border-emerald-200';
+          dotClass = 'bg-emerald-500';
+        } else if (item.status === '사용중' || item.status === '사용 중') {
+          badgeClass = 'bg-rose-50 text-rose-700 border border-rose-200';
+          dotClass = 'bg-rose-500';
+        }
+
+        const locKey = (item.location && item.location.trim() !== '') ? item.location.trim() : '위치 미지정';
+
+        const card = document.createElement('div');
+        card.onclick = () => openLocationModal(locKey, item.id);
+        card.className = 'p-3.5 rounded-xl border border-slate-200 hover:border-slate-400 bg-slate-50/50 hover:bg-white transition-all cursor-pointer flex justify-between items-center shadow-sm active:scale-[0.99]';
+        card.innerHTML = `
+          <div class="pr-2">
+            <div class="flex items-center gap-1.5 text-xs text-slate-400 font-semibold mb-0.5">
+              <span>#${item.id}</span>
+              <span>•</span>
+              <span>${item.maker || '-'}</span>
+              <span>•</span>
+              <span class="text-blue-600">${locKey}</span>
+            </div>
+            <h3 class="font-bold text-slate-800 text-sm md:text-base">${item.name || '이름 없음'}</h3>
+            <p class="text-xs text-slate-500 mt-0.5">${item.manager || ''}</p>
+          </div>
+          <span class="px-2.5 py-1 rounded-full text-xs font-bold flex items-center gap-1.5 whitespace-nowrap ${badgeClass}">
+            <span class="w-2 h-2 rounded-full ${dotClass}"></span>
+            ${item.status || '미지정'}
+          </span>
+        `;
+        grid.appendChild(card);
+      });
+
+      document.getElementById('total-count-badge').textContent = `${visibleCount}대`;
+    }
+
+    // 상태 필터 버튼 변경
+    function setFilter(filterName) {
+      currentFilter = filterName;
+      const btnIds = { '전체': 'filter-all', '사용가능': 'filter-avail', '사용중': 'filter-busy', '불용': 'filter-down' };
+      Object.entries(btnIds).forEach(([key, id]) => {
+        const btn = document.getElementById(id);
+        if (key === filterName) {
+          btn.className = 'px-2.5 py-1.5 rounded-md bg-white text-slate-800 shadow-sm';
+        } else {
+          btn.className = 'px-2.5 py-1.5 rounded-md text-slate-600';
+        }
+      });
+      renderEquipmentList();
+    }
+
+    // 모바일 도면 2배 확대/축소 토글
+    function toggleMobileZoom() {
+      const mapContainer = document.getElementById('map-container');
+      const btn = document.getElementById('zoom-toggle-btn');
+      isMobileZoomed = !isMobileZoomed;
+
+      if (isMobileZoomed) {
+        mapContainer.style.width = '200%';
+        btn.textContent = '축소하기';
+        btn.className = 'text-xs bg-slate-700 text-white px-2.5 py-1 rounded font-bold shadow-sm';
+      } else {
+        mapContainer.style.width = '100%';
+        btn.textContent = '🔍 크게 보기';
+        btn.className = 'text-xs bg-blue-600 text-white px-2.5 py-1 rounded font-bold shadow-sm';
+      }
+    }
+
+    // 모달 닫기
+    function closeEquipmentModal() {
+      const modal = document.getElementById('eq-modal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      activeModalLocation = null;
+      activeModalEqId = null;
+    }
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeEquipmentModal();
+    });
+
+    // PWA 서비스 워커 등록
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      });
+    }
+
+    // 초기 실행 및 30초 자동 새로고침
+    loadSheetData();
+    setInterval(loadSheetData, 30000);
+  </script>
+
+</body>
+</html>
